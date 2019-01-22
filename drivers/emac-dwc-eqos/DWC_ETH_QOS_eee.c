@@ -428,7 +428,7 @@ static int DWC_ETH_QOS_phy_init_eee(struct phy_device *phydev,
 */
 bool DWC_ETH_QOS_eee_init(struct DWC_ETH_QOS_prv_data *pdata)
 {
-	struct hw_if_struct *hw_if = NULL;
+	struct hw_if_struct *hw_if;
 	bool ret = false;
 
 	EMACDBG("Enter\n");
