@@ -22,20 +22,6 @@
 
 #include <../net/rmnet_data/rmnet_nss.h>
 
-static enum __rmnet_nss_stat {
-	RMNET_NSS_RX_ETH,
-	RMNET_NSS_RX_FAIL,
-	RMNET_NSS_RX_NON_ETH,
-	RMNET_NSS_TX_NO_CTX,
-	RMNET_NSS_TX_SUCCESS,
-	RMNET_NSS_TX_FAIL,
-	RMNET_NSS_EXCEPTIONS,
-	RMNET_NSS_EX_BAD_HDR,
-	RMNET_NSS_EX_BAD_IP,
-	RMNET_NSS_EX_SUCCESS,
-	RMNET_NSS_NUM_STATS,
-};
-
 #define RMNET_NSS_HASH_BITS 8
 #define hash_add_ptr(table, node, key) \
 	hlist_add_head(node, &table[hash_ptr(key, HASH_BITS(table))])
@@ -46,6 +32,21 @@ struct rmnet_nss_ctx {
 	struct hlist_node hnode;
 	struct net_device *rmnet_dev;
 	struct nss_virt_if_handle *nss_ctx;
+};
+
+static enum __rmnet_nss_stat {
+	RMNET_NSS_RX_ETH,
+	RMNET_NSS_RX_FAIL,
+	RMNET_NSS_RX_NON_ETH,
+	RMNET_NSS_RX_BUSY,
+	RMNET_NSS_TX_NO_CTX,
+	RMNET_NSS_TX_SUCCESS,
+	RMNET_NSS_TX_FAIL,
+	RMNET_NSS_EXCEPTIONS,
+	RMNET_NSS_EX_BAD_HDR,
+	RMNET_NSS_EX_BAD_IP,
+	RMNET_NSS_EX_SUCCESS,
+	RMNET_NSS_NUM_STATS,
 };
 
 static unsigned long rmnet_nss_stats[RMNET_NSS_NUM_STATS];
@@ -60,6 +61,8 @@ RMNET_NSS_STAT(rmnet_nss_rx_fail, RMNET_NSS_RX_FAIL,
 	       "Number of Ethernet headers that could not be removed");
 RMNET_NSS_STAT(rmnet_nss_rx_non_ethernet, RMNET_NSS_RX_NON_ETH,
 	       "Number of non-Ethernet packets received");
+RMNET_NSS_STAT(rmnet_nss_rx_busy, RMNET_NSS_RX_BUSY,
+	       "Number of packets dropped decause rmnet_data device was busy");
 RMNET_NSS_STAT(rmnet_nss_tx_slow, RMNET_NSS_TX_NO_CTX,
 	       "Number of packets sent over non-NSS-accelerated rmnet device");
 RMNET_NSS_STAT(rmnet_nss_tx_fast, RMNET_NSS_TX_SUCCESS,
@@ -101,14 +104,15 @@ static void rmnet_nss_free_ctx(struct rmnet_nss_ctx *ctx)
 {
 	if (ctx) {
 		hash_del(&ctx->hnode);
+		nss_virt_if_xmit_callback_unregister(ctx->nss_ctx);
 		nss_virt_if_unregister(ctx->nss_ctx);
 		nss_virt_if_destroy_sync(ctx->nss_ctx);
 		kfree(ctx);
 	}
 }
 
-/* Pull off an ethernet header. Used for DL exception and UL cases */
-int rmnet_nss_rx(struct sk_buff *skb)
+/* Pull off an ethernet header, if possible */
+static int rmnet_nss_ethhdr_pull(struct sk_buff *skb)
 {
 	if (!skb->protocol || skb->protocol == htons(ETH_P_802_3)) {
 		void *ret = skb_pull(skb, sizeof(struct ethhdr));
@@ -122,14 +126,10 @@ int rmnet_nss_rx(struct sk_buff *skb)
 	return -1;
 }
 
-/* Downlink
- *
- * Push ethernet header
- * - src and dst = 00:00:00:00:00:00
- * - protocol = ETH_P_IP or ETH_P_IPV6
- * set skb procol tp ETH_P_802_3
- * IP header must be 4 byte aligned, MAC will not be aligned
- * nss_virt_if_tx_buf(ctx, skb)
+/* Main downlink handler
+ * Looks up NSS contex associated with the device. If the context is found,
+ * we add a dummy ethernet header with the approriate protocol field set,
+ * the pass the packet off to NSS for hardware acceleration.
  */
 int rmnet_nss_tx(struct sk_buff *skb)
 {
@@ -166,6 +166,7 @@ int rmnet_nss_tx(struct sk_buff *skb)
 	}
 
 	rmnet_nss_inc_stat(RMNET_NSS_TX_FAIL);
+	kfree_skb(skb);
 	return 1;
 }
 
@@ -182,7 +183,7 @@ void rmnet_nss_receive(struct net_device *dev, struct sk_buff *skb,
 	if (!skb)
 		return;
 
-	if (rmnet_nss_rx(skb)) {
+	if (rmnet_nss_ethhdr_pull(skb)) {
 		rmnet_nss_inc_stat(RMNET_NSS_EX_BAD_HDR);
 		goto drop;
 	}
@@ -216,6 +217,26 @@ drop:
 	kfree_skb(skb);
 }
 
+/* Called by NSS in the UL acceleration case.
+ * We are guaranteed to have an ethernet packet here from the NSS hardware,
+ * We need to pull the header off and invoke our ndo_start_xmit function
+ * to handle transmitting the packet to the network stack.
+ */
+void rmnet_nss_xmit(struct net_device *dev, struct sk_buff *skb)
+{
+	netdev_tx_t ret;
+
+	skb_pull(skb, sizeof(struct ethhdr));
+	rmnet_nss_inc_stat(RMNET_NSS_RX_ETH);
+
+	/* NSS takes care of shaping, so bypassing Qdiscs like this is OK */
+	ret = dev->netdev_ops->ndo_start_xmit(skb, dev);
+	if (unlikely(ret == NETDEV_TX_BUSY)) {
+		dev_kfree_skb_any(skb);
+		rmnet_nss_inc_stat(RMNET_NSS_RX_BUSY);
+	}
+}
+
 /* Create and register an NSS context for an rmnet_data device */
 int rmnet_nss_create_vnd(struct net_device *dev)
 {
@@ -226,13 +247,15 @@ int rmnet_nss_create_vnd(struct net_device *dev)
 		return -ENOMEM;
 
 	ctx->rmnet_dev = dev;
-	ctx->nss_ctx = nss_virt_if_create_sync(dev);
+	ctx->nss_ctx = nss_virt_if_create_sync_nexthop(dev, NSS_N2H_INTERFACE,
+						       NSS_ETH_RX_INTERFACE);
 	if (!ctx->nss_ctx) {
 		kfree(ctx);
 		return -1;
 	}
 
 	nss_virt_if_register(ctx->nss_ctx, rmnet_nss_receive, dev);
+	nss_virt_if_xmit_callback_register(ctx->nss_ctx, rmnet_nss_xmit);
 	hash_add_ptr(rmnet_nss_ctx_hashtable, &ctx->hnode, dev);
 	return 0;
 }
@@ -252,7 +275,6 @@ static const struct rmnet_nss_cb rmnet_nss = {
 	.nss_create = rmnet_nss_create_vnd,
 	.nss_free = rmnet_nss_free_vnd,
 	.nss_tx = rmnet_nss_tx,
-	.nss_rx = rmnet_nss_rx,
 };
 
 int __init rmnet_nss_init(void)
