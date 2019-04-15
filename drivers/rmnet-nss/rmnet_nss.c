@@ -105,7 +105,6 @@ static void rmnet_nss_free_ctx(struct rmnet_nss_ctx *ctx)
 	if (ctx) {
 		hash_del(&ctx->hnode);
 		nss_virt_if_xmit_callback_unregister(ctx->nss_ctx);
-		nss_virt_if_unregister(ctx->nss_ctx);
 		nss_virt_if_destroy_sync(ctx->nss_ctx);
 		kfree(ctx);
 	}
