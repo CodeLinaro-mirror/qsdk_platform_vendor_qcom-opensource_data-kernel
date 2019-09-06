@@ -20,7 +20,7 @@
 #include <linux/ip.h>
 #include <nss_api_if.h>
 
-#include <../net/rmnet_data/rmnet_nss.h>
+#include <linux/rmnet_nss.h>
 
 #define RMNET_NSS_HASH_BITS 8
 #define hash_add_ptr(table, node, key) \
