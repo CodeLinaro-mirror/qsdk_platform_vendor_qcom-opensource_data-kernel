@@ -34,7 +34,7 @@ struct rmnet_nss_ctx {
 	struct nss_virt_if_handle *nss_ctx;
 };
 
-static enum __rmnet_nss_stat {
+enum __rmnet_nss_stat {
 	RMNET_NSS_RX_ETH,
 	RMNET_NSS_RX_FAIL,
 	RMNET_NSS_RX_NON_ETH,
@@ -42,6 +42,7 @@ static enum __rmnet_nss_stat {
 	RMNET_NSS_TX_NO_CTX,
 	RMNET_NSS_TX_SUCCESS,
 	RMNET_NSS_TX_FAIL,
+	RMNET_NSS_TX_NONLINEAR,
 	RMNET_NSS_EXCEPTIONS,
 	RMNET_NSS_EX_BAD_HDR,
 	RMNET_NSS_EX_BAD_IP,
@@ -69,6 +70,8 @@ RMNET_NSS_STAT(rmnet_nss_tx_fast, RMNET_NSS_TX_SUCCESS,
 	       "Number of packets sent over NSS-accelerated rmnet device");
 RMNET_NSS_STAT(rmnet_nss_tx_fail, RMNET_NSS_TX_FAIL,
 	       "Number of packets that NSS could not transmit");
+RMNET_NSS_STAT(rmnet_nss_tx_nonlinear, RMNET_NSS_TX_NONLINEAR,
+	       "Number of non linear sent over NSS-accelerated rmnet device");
 RMNET_NSS_STAT(rmnet_nss_tx_exceptions, RMNET_NSS_EXCEPTIONS,
 	       "Number of times our DL exception handler was invoked");
 RMNET_NSS_STAT(rmnet_nss_exception_non_ethernet, RMNET_NSS_EX_BAD_HDR,
@@ -151,6 +154,9 @@ int rmnet_nss_tx(struct sk_buff *skb)
 	skb->protocol = htons(ETH_P_802_3);
 	/* Get length including ethhdr */
 	len = skb->len;
+
+	if (skb_is_nonlinear(skb))
+		rmnet_nss_inc_stat(RMNET_NSS_TX_NONLINEAR);
 
 	rc = nss_virt_if_tx_buf(ctx->nss_ctx, skb);
 	if (rc == NSS_TX_SUCCESS) {
