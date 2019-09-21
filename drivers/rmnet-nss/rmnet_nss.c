@@ -293,6 +293,8 @@ void rmnet_nss_receive(struct net_device *dev, struct sk_buff *skb,
 	/* reset packet type */
 	skb->pkt_type = PACKET_HOST;
 
+	skb->dev = dev;
+
 	/* reset protocol type */
 	switch (skb->data[0] & 0xF0) {
 	case 0x40:
