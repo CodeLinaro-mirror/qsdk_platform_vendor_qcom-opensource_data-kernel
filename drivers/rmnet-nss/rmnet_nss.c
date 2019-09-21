@@ -48,6 +48,8 @@ enum __rmnet_nss_stat {
 	RMNET_NSS_EX_BAD_HDR,
 	RMNET_NSS_EX_BAD_IP,
 	RMNET_NSS_EX_SUCCESS,
+	RMNET_NSS_TX_BAD_FRAGS,
+	RMNET_NSS_TX_LINEARIZE_FAILS,
 	RMNET_NSS_NUM_STATS,
 };
 
@@ -75,6 +77,10 @@ RMNET_NSS_STAT(rmnet_nss_tx_nonlinear, RMNET_NSS_TX_NONLINEAR,
 	       "Number of non linear sent over NSS-accelerated rmnet device");
 RMNET_NSS_STAT(rmnet_nss_tx_invalid_ip, RMNET_NSS_TX_BAD_IP,
 	       "Number of ingress packets with invalid IP headers");
+RMNET_NSS_STAT(rmnet_nss_tx_invalid_frags, RMNET_NSS_TX_BAD_FRAGS,
+	       "Number of ingress packets with invalid frag format");
+RMNET_NSS_STAT(rmnet_nss_tx_linearize_fail, RMNET_NSS_TX_LINEARIZE_FAILS,
+	       "Number of ingress packets where linearize in tx fails");
 RMNET_NSS_STAT(rmnet_nss_tx_exceptions, RMNET_NSS_EXCEPTIONS,
 	       "Number of times our DL exception handler was invoked");
 RMNET_NSS_STAT(rmnet_nss_exception_non_ethernet, RMNET_NSS_EX_BAD_HDR,
@@ -131,6 +137,74 @@ static int rmnet_nss_ethhdr_pull(struct sk_buff *skb)
 	return -1;
 }
 
+/* Copy headers to linear section for non linear packets */
+static int rmnet_nss_adjust_header(struct sk_buff *skb)
+{
+	struct iphdr *iph;
+	skb_frag_t *frag;
+	int bytes = 0;
+	u8 transport;
+
+	if (skb_shinfo(skb)->nr_frags != 1 || skb_headlen(skb)) {
+		rmnet_nss_inc_stat(RMNET_NSS_TX_BAD_FRAGS);
+		return -EINVAL;
+	}
+
+	frag = &skb_shinfo(skb)->frags[0];
+
+	iph = (struct iphdr *)(skb_frag_address(frag));
+
+	if (iph->version == 4) {
+		bytes = iph->ihl*4;
+		transport = iph->protocol;
+	} else if (iph->version == 6) {
+		struct ipv6hdr *ip6h = (struct ipv6hdr *)iph;
+
+		bytes = sizeof(struct ipv6hdr);
+		/* Dont have to account for extension headers yet */
+		transport = ip6h->nexthdr;
+	} else {
+		rmnet_nss_inc_stat(RMNET_NSS_TX_BAD_IP);
+		return -EINVAL;
+	}
+
+	if (transport == IPPROTO_TCP) {
+		struct tcphdr *th;
+
+		th = (struct tcphdr *)((u8 *)iph + bytes);
+		bytes += th->doff * 4;
+	} else if (transport == IPPROTO_UDP) {
+		bytes += sizeof(struct udphdr);
+	} else {
+		/* cant do anything else here unfortunately so linearize */
+		if (skb_linearize(skb)) {
+			rmnet_nss_inc_stat(RMNET_NSS_TX_LINEARIZE_FAILS);
+			return -EINVAL;
+		} else {
+			return 0;
+		}
+	}
+
+	if (bytes > skb_frag_size(frag)) {
+		rmnet_nss_inc_stat(RMNET_NSS_TX_BAD_FRAGS);
+		return -EINVAL;
+	}
+
+	skb_push(skb, bytes);
+	memcpy(skb->data, iph, bytes);
+
+	/* subtract to account for skb_push */
+	skb->len -= bytes;
+
+	frag->page_offset += bytes;
+	skb_frag_size_sub(frag, bytes);
+
+	/* subtract to account for skb_frag_size_sub */
+	skb->data_len -= bytes;
+
+	return 0;
+}
+
 /* Main downlink handler
  * Looks up NSS contex associated with the device. If the context is found,
  * we add a dummy ethernet header with the approriate protocol field set,
@@ -143,7 +217,16 @@ int rmnet_nss_tx(struct sk_buff *skb)
 	struct net_device *dev = skb->dev;
 	nss_tx_status_t rc;
 	unsigned int len;
-	u8 version = ((struct iphdr *)skb->data)->version;
+	u8 version;
+
+	if (skb_is_nonlinear(skb)) {
+		if (rmnet_nss_adjust_header(skb))
+			goto fail;
+		else
+			rmnet_nss_inc_stat(RMNET_NSS_TX_NONLINEAR);
+	}
+
+	version = ((struct iphdr *)skb->data)->version;
 
 	ctx = rmnet_nss_find_ctx(dev);
 	if (!ctx) {
@@ -165,9 +248,6 @@ int rmnet_nss_tx(struct sk_buff *skb)
 	skb->protocol = htons(ETH_P_802_3);
 	/* Get length including ethhdr */
 	len = skb->len;
-
-	if (skb_is_nonlinear(skb))
-		rmnet_nss_inc_stat(RMNET_NSS_TX_NONLINEAR);
 
 	rc = nss_virt_if_tx_buf(ctx->nss_ctx, skb);
 	if (rc == NSS_TX_SUCCESS) {
