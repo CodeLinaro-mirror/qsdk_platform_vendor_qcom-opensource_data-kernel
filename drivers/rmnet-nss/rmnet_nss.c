@@ -43,6 +43,7 @@ enum __rmnet_nss_stat {
 	RMNET_NSS_TX_SUCCESS,
 	RMNET_NSS_TX_FAIL,
 	RMNET_NSS_TX_NONLINEAR,
+	RMNET_NSS_TX_BAD_IP,
 	RMNET_NSS_EXCEPTIONS,
 	RMNET_NSS_EX_BAD_HDR,
 	RMNET_NSS_EX_BAD_IP,
@@ -72,6 +73,8 @@ RMNET_NSS_STAT(rmnet_nss_tx_fail, RMNET_NSS_TX_FAIL,
 	       "Number of packets that NSS could not transmit");
 RMNET_NSS_STAT(rmnet_nss_tx_nonlinear, RMNET_NSS_TX_NONLINEAR,
 	       "Number of non linear sent over NSS-accelerated rmnet device");
+RMNET_NSS_STAT(rmnet_nss_tx_invalid_ip, RMNET_NSS_TX_BAD_IP,
+	       "Number of ingress packets with invalid IP headers");
 RMNET_NSS_STAT(rmnet_nss_tx_exceptions, RMNET_NSS_EXCEPTIONS,
 	       "Number of times our DL exception handler was invoked");
 RMNET_NSS_STAT(rmnet_nss_exception_non_ethernet, RMNET_NSS_EX_BAD_HDR,
@@ -150,7 +153,15 @@ int rmnet_nss_tx(struct sk_buff *skb)
 
 	eth = (struct ethhdr *)skb_push(skb, sizeof(*eth));
 	memset(&eth->h_dest, 0, ETH_ALEN * 2);
-	eth->h_proto = (version == 4) ? htons(ETH_P_IP) : htons(ETH_P_IPV6);
+	if (version == 4) {
+		eth->h_proto = htons(ETH_P_IP);
+	} else if (version == 6) {
+		eth->h_proto = htons(ETH_P_IPV6);
+	} else {
+		rmnet_nss_inc_stat(RMNET_NSS_TX_BAD_IP);
+		goto fail;
+	}
+
 	skb->protocol = htons(ETH_P_802_3);
 	/* Get length including ethhdr */
 	len = skb->len;
@@ -170,6 +181,7 @@ int rmnet_nss_tx(struct sk_buff *skb)
 		return 0;
 	}
 
+fail:
 	rmnet_nss_inc_stat(RMNET_NSS_TX_FAIL);
 	kfree_skb(skb);
 	return 1;
