@@ -50,6 +50,7 @@ enum __rmnet_nss_stat {
 	RMNET_NSS_EX_SUCCESS,
 	RMNET_NSS_TX_BAD_FRAGS,
 	RMNET_NSS_TX_LINEARIZE_FAILS,
+	RMNET_NSS_TX_NON_ZERO_HEADLEN_FRAGS,
 	RMNET_NSS_NUM_STATS,
 };
 
@@ -89,6 +90,8 @@ RMNET_NSS_STAT(rmnet_nss_exception_invalid_ip, RMNET_NSS_EX_BAD_IP,
 	       "Number of exception packets with invalid IP headers");
 RMNET_NSS_STAT(rmnet_nss_exception_success, RMNET_NSS_EX_SUCCESS,
 	       "Number of exception packets handled successfully");
+RMNET_NSS_STAT(rmnet_nss_tx_non_zero_headlen_frags, RMNET_NSS_TX_NON_ZERO_HEADLEN_FRAGS,
+               "Number of packets with non zero headlen");
 
 static void rmnet_nss_inc_stat(enum __rmnet_nss_stat stat)
 {
@@ -145,9 +148,14 @@ static int rmnet_nss_adjust_header(struct sk_buff *skb)
 	int bytes = 0;
 	u8 transport;
 
-	if (skb_shinfo(skb)->nr_frags != 1 || skb_headlen(skb)) {
+	if (skb_shinfo(skb)->nr_frags != 1) {
 		rmnet_nss_inc_stat(RMNET_NSS_TX_BAD_FRAGS);
 		return -EINVAL;
+	}
+
+	if (skb_headlen(skb)) {
+		rmnet_nss_inc_stat(RMNET_NSS_TX_NON_ZERO_HEADLEN_FRAGS);
+		return 0;
 	}
 
 	frag = &skb_shinfo(skb)->frags[0];
@@ -309,6 +317,11 @@ void rmnet_nss_receive(struct net_device *dev, struct sk_buff *skb,
 	}
 
 	rmnet_nss_inc_stat(RMNET_NSS_EX_SUCCESS);
+
+	/* Set this so that we dont loop around netif_receive_skb */
+
+	skb->cb[0] = 1;
+
 	netif_receive_skb(skb);
 	return;
 
