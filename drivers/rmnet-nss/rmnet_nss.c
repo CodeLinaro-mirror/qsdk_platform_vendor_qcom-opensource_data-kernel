@@ -51,6 +51,7 @@ enum __rmnet_nss_stat {
 	RMNET_NSS_TX_BAD_FRAGS,
 	RMNET_NSS_TX_LINEARIZE_FAILS,
 	RMNET_NSS_TX_NON_ZERO_HEADLEN_FRAGS,
+	RMNET_NSS_TX_BUSY_LOOP,
 	RMNET_NSS_NUM_STATS,
 };
 
@@ -92,6 +93,8 @@ RMNET_NSS_STAT(rmnet_nss_exception_success, RMNET_NSS_EX_SUCCESS,
 	       "Number of exception packets handled successfully");
 RMNET_NSS_STAT(rmnet_nss_tx_non_zero_headlen_frags, RMNET_NSS_TX_NON_ZERO_HEADLEN_FRAGS,
                "Number of packets with non zero headlen");
+RMNET_NSS_STAT(rmnet_nss_tx_busy_loop, RMNET_NSS_TX_BUSY_LOOP,
+	       "Number of times tx packets busy looped");
 
 static void rmnet_nss_inc_stat(enum __rmnet_nss_stat stat)
 {
@@ -257,6 +260,7 @@ int rmnet_nss_tx(struct sk_buff *skb)
 	/* Get length including ethhdr */
 	len = skb->len;
 
+transmit:
 	rc = nss_virt_if_tx_buf(ctx->nss_ctx, skb);
 	if (rc == NSS_TX_SUCCESS) {
 		/* Increment rmnet_data device stats.
@@ -267,6 +271,9 @@ int rmnet_nss_tx(struct sk_buff *skb)
 		dev->stats.rx_bytes += len;
 		rmnet_nss_inc_stat(RMNET_NSS_TX_SUCCESS);
 		return 0;
+	} else if (rc == NSS_TX_FAILURE_QUEUE) {
+		rmnet_nss_inc_stat(RMNET_NSS_TX_BUSY_LOOP);
+		goto transmit;
 	}
 
 fail:
