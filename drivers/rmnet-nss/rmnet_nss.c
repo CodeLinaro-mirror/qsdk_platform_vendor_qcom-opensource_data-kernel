@@ -31,7 +31,7 @@ static DEFINE_HASHTABLE(rmnet_nss_ctx_hashtable, RMNET_NSS_HASH_BITS);
 struct rmnet_nss_ctx {
 	struct hlist_node hnode;
 	struct net_device *rmnet_dev;
-	struct nss_virt_if_handle *nss_ctx;
+	struct nss_rmnet_rx_handle *nss_ctx;
 };
 
 enum __rmnet_nss_stat {
@@ -92,7 +92,7 @@ RMNET_NSS_STAT(rmnet_nss_exception_invalid_ip, RMNET_NSS_EX_BAD_IP,
 RMNET_NSS_STAT(rmnet_nss_exception_success, RMNET_NSS_EX_SUCCESS,
 	       "Number of exception packets handled successfully");
 RMNET_NSS_STAT(rmnet_nss_tx_non_zero_headlen_frags, RMNET_NSS_TX_NON_ZERO_HEADLEN_FRAGS,
-               "Number of packets with non zero headlen");
+	       "Number of packets with non zero headlen");
 RMNET_NSS_STAT(rmnet_nss_tx_busy_loop, RMNET_NSS_TX_BUSY_LOOP,
 	       "Number of times tx packets busy looped");
 
@@ -122,8 +122,8 @@ static void rmnet_nss_free_ctx(struct rmnet_nss_ctx *ctx)
 {
 	if (ctx) {
 		hash_del(&ctx->hnode);
-		nss_virt_if_xmit_callback_unregister(ctx->nss_ctx);
-		nss_virt_if_destroy_sync(ctx->nss_ctx);
+		nss_rmnet_rx_xmit_callback_unregister(ctx->nss_ctx);
+		nss_rmnet_rx_destroy_sync(ctx->nss_ctx);
 		kfree(ctx);
 	}
 }
@@ -261,7 +261,7 @@ int rmnet_nss_tx(struct sk_buff *skb)
 	len = skb->len;
 
 transmit:
-	rc = nss_virt_if_tx_buf(ctx->nss_ctx, skb);
+	rc = nss_rmnet_rx_tx_buf(ctx->nss_ctx, skb);
 	if (rc == NSS_TX_SUCCESS) {
 		/* Increment rmnet_data device stats.
 		 * Don't call rmnet_data_vnd_rx_fixup() to do this, as
@@ -366,15 +366,15 @@ int rmnet_nss_create_vnd(struct net_device *dev)
 		return -ENOMEM;
 
 	ctx->rmnet_dev = dev;
-	ctx->nss_ctx = nss_virt_if_create_sync_nexthop(dev, NSS_N2H_INTERFACE,
-						       NSS_ETH_RX_INTERFACE);
+	ctx->nss_ctx = nss_rmnet_rx_create_sync_nexthop(dev, NSS_N2H_INTERFACE,
+						       NSS_C2C_TX_INTERFACE);
 	if (!ctx->nss_ctx) {
 		kfree(ctx);
 		return -1;
 	}
 
-	nss_virt_if_register(ctx->nss_ctx, rmnet_nss_receive, dev);
-	nss_virt_if_xmit_callback_register(ctx->nss_ctx, rmnet_nss_xmit);
+	nss_rmnet_rx_register(ctx->nss_ctx, rmnet_nss_receive, dev);
+	nss_rmnet_rx_xmit_callback_register(ctx->nss_ctx, rmnet_nss_xmit);
 	hash_add_ptr(rmnet_nss_ctx_hashtable, &ctx->hnode, dev);
 	return 0;
 }
