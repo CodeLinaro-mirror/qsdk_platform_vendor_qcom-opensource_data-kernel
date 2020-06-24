@@ -1,4 +1,4 @@
-/* Copyright (c) 2019, The Linux Foundation. All rights reserved.
+/* Copyright (c) 2019-2020, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -343,15 +343,15 @@ drop:
  */
 void rmnet_nss_xmit(struct net_device *dev, struct sk_buff *skb)
 {
-	netdev_tx_t ret;
+	int rc;
 
 	skb_pull(skb, sizeof(struct ethhdr));
 	rmnet_nss_inc_stat(RMNET_NSS_RX_ETH);
 
-	/* NSS takes care of shaping, so bypassing Qdiscs like this is OK */
-	ret = dev->netdev_ops->ndo_start_xmit(skb, dev);
-	if (unlikely(ret == NETDEV_TX_BUSY)) {
-		dev_kfree_skb_any(skb);
+	/* Use top-half entry point for the netdev so that we enable QDisc support for RmNet redirect. */
+	skb->dev = dev;
+	rc = dev_queue_xmit(skb);
+	if (unlikely(rc != 0)) {
 		rmnet_nss_inc_stat(RMNET_NSS_RX_BUSY);
 	}
 }
