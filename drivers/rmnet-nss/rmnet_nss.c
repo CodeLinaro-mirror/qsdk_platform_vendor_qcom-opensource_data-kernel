@@ -216,6 +216,60 @@ static int rmnet_nss_adjust_header(struct sk_buff *skb)
 	return 0;
 }
 
+/* Called by NSS in the DL exception case.
+ * Since the packet cannot be sent over the accelerated path, we need to
+ * handle it. Remove the ethernet header and pass it onward to the stack
+ * if possible.
+ */
+void rmnet_nss_receive(struct net_device *dev, struct sk_buff *skb,
+		       struct napi_struct *napi)
+{
+	rmnet_nss_inc_stat(RMNET_NSS_EXCEPTIONS);
+
+	if (!skb)
+		return;
+
+	if (rmnet_nss_ethhdr_pull(skb)) {
+		rmnet_nss_inc_stat(RMNET_NSS_EX_BAD_HDR);
+		goto drop;
+	}
+
+	/* reset header pointers */
+	skb_reset_transport_header(skb);
+	skb_reset_network_header(skb);
+	skb_reset_mac_header(skb);
+
+	/* reset packet type */
+	skb->pkt_type = PACKET_HOST;
+
+	skb->dev = dev;
+
+	/* reset protocol type */
+	switch (skb->data[0] & 0xF0) {
+	case 0x40:
+		skb->protocol = htons(ETH_P_IP);
+		break;
+	case 0x60:
+		skb->protocol = htons(ETH_P_IPV6);
+		break;
+	default:
+		rmnet_nss_inc_stat(RMNET_NSS_EX_BAD_IP);
+		goto drop;
+	}
+
+	rmnet_nss_inc_stat(RMNET_NSS_EX_SUCCESS);
+
+	/* Set this so that we dont loop around netif_receive_skb */
+
+	skb->cb[0] = 1;
+
+	netif_receive_skb(skb);
+	return;
+
+drop:
+	kfree_skb(skb);
+}
+
 /* Main downlink handler
  * Looks up NSS contex associated with the device. If the context is found,
  * we add a dummy ethernet header with the approriate protocol field set,
@@ -274,66 +328,16 @@ transmit:
 	} else if (rc == NSS_TX_FAILURE_QUEUE) {
 		rmnet_nss_inc_stat(RMNET_NSS_TX_BUSY_LOOP);
 		goto transmit;
+	} else if (rc == NSS_TX_FAILURE_NOT_ENABLED) {
+		/* New stats */
+		rmnet_nss_receive(dev, skb, NULL);
+		return 0;
 	}
 
 fail:
 	rmnet_nss_inc_stat(RMNET_NSS_TX_FAIL);
 	kfree_skb(skb);
 	return 1;
-}
-
-/* Called by NSS in the DL exception case.
- * Since the packet cannot be sent over the accelerated path, we need to
- * handle it. Remove the ethernet header and pass it onward to the stack
- * if possible.
- */
-void rmnet_nss_receive(struct net_device *dev, struct sk_buff *skb,
-		       struct napi_struct *napi)
-{
-	rmnet_nss_inc_stat(RMNET_NSS_EXCEPTIONS);
-
-	if (!skb)
-		return;
-
-	if (rmnet_nss_ethhdr_pull(skb)) {
-		rmnet_nss_inc_stat(RMNET_NSS_EX_BAD_HDR);
-		goto drop;
-	}
-
-	/* reset header pointers */
-	skb_reset_transport_header(skb);
-	skb_reset_network_header(skb);
-	skb_reset_mac_header(skb);
-
-	/* reset packet type */
-	skb->pkt_type = PACKET_HOST;
-
-	skb->dev = dev;
-
-	/* reset protocol type */
-	switch (skb->data[0] & 0xF0) {
-	case 0x40:
-		skb->protocol = htons(ETH_P_IP);
-		break;
-	case 0x60:
-		skb->protocol = htons(ETH_P_IPV6);
-		break;
-	default:
-		rmnet_nss_inc_stat(RMNET_NSS_EX_BAD_IP);
-		goto drop;
-	}
-
-	rmnet_nss_inc_stat(RMNET_NSS_EX_SUCCESS);
-
-	/* Set this so that we dont loop around netif_receive_skb */
-
-	skb->cb[0] = 1;
-
-	netif_receive_skb(skb);
-	return;
-
-drop:
-	kfree_skb(skb);
 }
 
 /* Called by NSS in the UL acceleration case.
