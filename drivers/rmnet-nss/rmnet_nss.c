@@ -18,6 +18,7 @@
 #include <linux/hashtable.h>
 #include <linux/if_ether.h>
 #include <linux/ip.h>
+#include <linux/version.h>
 #include <nss_api_if.h>
 
 #include <linux/rmnet_nss.h>
@@ -206,8 +207,11 @@ static int rmnet_nss_adjust_header(struct sk_buff *skb)
 
 	/* subtract to account for skb_push */
 	skb->len -= bytes;
-
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
+	frag->bv_offset += bytes;
+#else
 	frag->page_offset += bytes;
+#endif /* (LINUX_VERSION_CODE > KERNEL_VERSION(5, 4, 0)) */
 	skb_frag_size_sub(frag, bytes);
 
 	/* subtract to account for skb_frag_size_sub */
