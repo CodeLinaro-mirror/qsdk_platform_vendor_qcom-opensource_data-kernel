@@ -357,6 +357,7 @@ void rmnet_nss_xmit(struct net_device *dev, struct sk_buff *skb)
 	rmnet_nss_inc_stat(RMNET_NSS_RX_ETH);
 
 	/* Use top-half entry point for the netdev so that we enable QDisc support for RmNet redirect. */
+	skb_reset_network_header(skb);
 	skb->dev = dev;
 	rc = dev_queue_xmit(skb);
 	if (unlikely(rc != 0)) {
