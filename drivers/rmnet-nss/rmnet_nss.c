@@ -1,4 +1,4 @@
-/* Copyright (c) 2019-2020, The Linux Foundation. All rights reserved.
+/* Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -375,8 +375,7 @@ int rmnet_nss_create_vnd(struct net_device *dev)
 		return -ENOMEM;
 
 	ctx->rmnet_dev = dev;
-	ctx->nss_ctx = nss_rmnet_rx_create_sync_nexthop(dev, NSS_N2H_INTERFACE,
-						       NSS_C2C_TX_INTERFACE);
+	ctx->nss_ctx = nss_rmnet_rx_create(dev);
 	if (!ctx->nss_ctx) {
 		kfree(ctx);
 		return -1;
