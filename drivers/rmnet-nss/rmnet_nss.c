@@ -57,6 +57,8 @@ enum __rmnet_nss_stat {
 };
 
 static unsigned long rmnet_nss_stats[RMNET_NSS_NUM_STATS];
+extern void qmi_rmnet_mark_skb(struct net_device *dev, struct sk_buff *skb);
+static void (*rmnet_mark_skb)(struct net_device *dev, struct sk_buff *skb);
 
 #define RMNET_NSS_STAT(name, counter, desc) \
 	module_param_named(name, rmnet_nss_stats[counter], ulong, 0444); \
@@ -359,6 +361,19 @@ void rmnet_nss_xmit(struct net_device *dev, struct sk_buff *skb)
 	/* Use top-half entry point for the netdev so that we enable QDisc support for RmNet redirect. */
 	skb_reset_network_header(skb);
 	skb->dev = dev;
+	switch (skb->data[0] & 0xF0) {
+	case 0x40:
+		skb->protocol = htons(ETH_P_IP);
+		break;
+	case 0x60:
+		skb->protocol = htons(ETH_P_IPV6);
+		break;
+	default:
+		break;
+	}
+	if (rmnet_mark_skb)
+		rmnet_mark_skb(dev, skb);
+
 	rc = dev_queue_xmit(skb);
 	if (unlikely(rc != 0)) {
 		rmnet_nss_inc_stat(RMNET_NSS_RX_BUSY);
@@ -408,6 +423,7 @@ int __init rmnet_nss_init(void)
 {
 	pr_err("%s(): initializing rmnet_nss\n", __func__);
 	RCU_INIT_POINTER(rmnet_nss_callbacks, &rmnet_nss);
+	rmnet_mark_skb = symbol_get(qmi_rmnet_mark_skb);
 	return 0;
 }
 
@@ -419,6 +435,8 @@ void __exit rmnet_nss_exit(void)
 
 	pr_err("%s(): exiting rmnet_nss\n", __func__);
 	RCU_INIT_POINTER(rmnet_nss_callbacks, NULL);
+	if (rmnet_mark_skb)
+		symbol_put(qmi_rmnet_mark_skb);
 
 	/* Tear down all NSS contexts */
 	hash_for_each_safe(rmnet_nss_ctx_hashtable, bkt, tmp, ctx, hnode)
