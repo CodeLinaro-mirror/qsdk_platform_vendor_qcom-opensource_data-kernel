@@ -1,4 +1,5 @@
 /* Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -145,6 +146,44 @@ static int rmnet_nss_ethhdr_pull(struct sk_buff *skb)
 	rmnet_nss_inc_stat(RMNET_NSS_RX_NON_ETH);
 	return -1;
 }
+static int rmnet_nss_handle_non_zero_headlen(struct sk_buff *skb)
+{
+	struct iphdr *iph;
+	u8 transport;
+
+	if (skb_headlen(skb) < sizeof(struct iphdr)){
+		rmnet_nss_inc_stat(RMNET_NSS_TX_BAD_IP);
+		return -EINVAL;
+	}
+
+	iph = (struct iphdr *)skb->data;
+
+	if (iph->version == 4) {
+		transport = iph->protocol;
+	} else if (iph->version == 6) {
+		struct ipv6hdr *ip6h = (struct ipv6hdr *)iph;
+		transport = ip6h->nexthdr;
+	} else {
+		rmnet_nss_inc_stat(RMNET_NSS_TX_BAD_IP);
+		return -EINVAL;
+	}
+
+/* Assumption: required headers are copied in case of TCP/UDP by SFE */
+/* In case of TCP/UDP where there are no IP extension headers, the assumption is that SFE copied the IP and Transport header */
+
+	if (transport != IPPROTO_TCP && transport != IPPROTO_UDP) {
+		if (skb_linearize(skb)) {
+			rmnet_nss_inc_stat(RMNET_NSS_TX_LINEARIZE_FAILS);
+			return -EINVAL;
+		}
+	}
+	else if ((transport == IPPROTO_TCP && skb_headlen(skb) < 40) || (transport == IPPROTO_UDP && skb_headlen(skb) < 28)) {
+		pr_err_ratelimited("rmnet_nss: error: Partial copy of headers\n");
+		return -EINVAL;
+	}
+
+	return 0;
+}
 
 /* Copy headers to linear section for non linear packets */
 static int rmnet_nss_adjust_header(struct sk_buff *skb)
@@ -161,7 +200,7 @@ static int rmnet_nss_adjust_header(struct sk_buff *skb)
 
 	if (skb_headlen(skb)) {
 		rmnet_nss_inc_stat(RMNET_NSS_TX_NON_ZERO_HEADLEN_FRAGS);
-		return 0;
+		return rmnet_nss_handle_non_zero_headlen(skb);
 	}
 
 	frag = &skb_shinfo(skb)->frags[0];
